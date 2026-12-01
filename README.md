@@ -20,38 +20,51 @@ Many videos, animations, streams and independent content disappear from the inte
 
 ## Architecture and Organization
 
-The project follows **Clean Architecture** and **SOLID**. Source code is split into layers, and
-dependencies only point **inward**: `ui` / `infrastructure` -> `core.application` -> `core.domain`.
-The domain knows nothing about databases, JSON, processes or Swing.
+The project follows **Clean Architecture** and **SOLID**, organized in a **hybrid layout**: first by
+_context_ (what the code is about), then by _layer_. Dependencies only point **inward**:
+`presentation` / `infrastructure` -> `application` -> `domain`. The domain knows nothing about
+databases, JSON, processes or Swing. The entry point and composition root live in `bootstrap/Main.kt` (`com.kelmy.mediaarchiver.bootstrap.Main`).
 
 ```text
-src/main/kotlin/com/kelmy/mediaarchiver
-├── core/                       # The heart of the application (no framework/IO dependencies)
-│   ├── domain/
-│   │   ├── model/              # Entities and business rules (Channel, MediaItem, DownloadHistory, AppSettings)
-│   │   └── port/               # Interfaces the core needs (repositories, SettingsStore, Extractor, CommandExecutor)
-│   └── application/            # Use cases (Orchestrator, ChannelProcessor, MediaCollector, MediaDownloader)
-├── infrastructure/             # Implements the ports with real technology
-│   ├── persistence/            # SQLite: connections, migrations, SqlChannels, SqlDownloadHistory
-│   ├── config/                 # JSON settings file (JsonSettingsStore + its JSON schema)
-│   ├── extractor/              # Per-platform extractors (YoutubeExtractor) and their registry
-│   └── system/                 # External processes (ProcessCommandExecutor) and environment checks
-├── ui/
-│   ├── cli/                    # Terminal output (ANSI colors, ConsoleArchivingReporter)
-│   └── gui/                    # Swing windows and dialogs
-└── bootstrap/                  # Composition root: entry point (Main) and dependency wiring
+src/main/kotlin
+└── com/kelmy/mediaarchiver
+    ├── library/                     # Context: channels and their videos (CRUD)
+    │   ├── domain/{model,port}      # Channel (aggregate root, holds a list of Video), Video, repositories
+    │   ├── application/             # ChannelService, VideoService
+    │   └── infrastructure/persistence/   # SqlChannels, SqlVideos
+    ├── archiving/                   # Context: scan channels and download new videos
+    │   ├── domain/{model,port}      # MediaItem, Extractor, ExtractorRegistry, CommandExecutor, folder ports
+    │   ├── application/             # Orchestrator, ChannelProcessor, MediaCollector, MediaDownloader, ArchiveFileFallback
+    │   └── infrastructure/          # extractor/ (YtDlpExtractor <- Youtube, Bilibili), system/, filesystem/, persistence/
+    ├── settings/                    # Context: application settings (JSON file)
+    ├── backup/                      # Context: save/load all data (JSON file)
+    ├── shared/infrastructure/persistence/  # SQLite plumbing: connections, migrations
+    ├── presentation/                # UiFactory (Abstract Factory), UiFactoryProvider, AppServices
+    │   ├── textual/                 # Console interface
+    │   └── gui/                     # Swing interface
+    └── bootstrap/                   # Main (entry point & composition root) and DevSeeder
 ```
+
+**Design notes**
+
+- **Abstract Factory:** `UiFactory` creates the interface family (main view + progress listener). `TextualUiFactory`
+  and `GuiUiFactory` implement it; `UiFactoryProvider` is the static configuration that picks one (`--cli` / `--gui`).
+- **Aggregation:** a `Channel` holds a list of `Video`; a video can be moved to another channel of the same platform.
+- **Generalization/specialization:** `YtDlpExtractor` (abstract) holds everything common to `yt-dlp`;
+  `YoutubeExtractor` and `BilibiliExtractor` specialize it.
+- **Download lookup with fallback:** a video is looked up in SQLite first; for items it does not know, the channel
+  folder's `archive.txt` is read **once** (tracked in `imported_folders`) and its items are registered in the database.
 
 **Where does a new thing go?**
 
-| I want to...                         | Put it in                                   |
-| ------------------------------------ | ------------------------------------------- |
-| add a business rule or entity        | `core/domain/model`                         |
-| depend on something external         | declare an interface in `core/domain/port`  |
-| implement that interface             | `infrastructure/<technology>`               |
-| add a new step to the archiving flow | `core/application`                          |
-| support a new platform               | new extractor in `infrastructure/extractor` |
-| show something to the user           | `ui/cli` or `ui/gui`                        |
+| I want to...                  | Put it in                                                                         |
+| ----------------------------- | --------------------------------------------------------------------------------- |
+| add a business rule or entity | `<context>/domain/model`                                                          |
+| depend on something external  | declare an interface in `<context>/domain/port`                                   |
+| implement that interface      | `<context>/infrastructure`                                                        |
+| add a new step to a use case  | `<context>/application`                                                           |
+| support a new platform        | subclass `YtDlpExtractor` in `archiving/infrastructure/extractor` and register it |
+| add a new kind of interface   | new `UiFactory` in `presentation/<name>` and a case in `UiMode`                   |
 
 ---
 
@@ -60,7 +73,7 @@ src/main/kotlin/com/kelmy/mediaarchiver
 Since the application runs on the **JVM** and orchestrates command-line tools via `ProcessBuilder`, the following must be installed and available on the system `PATH`:
 
 - **JDK 26+** (tested with `java version "26.0.2"`)
-- **Apache Maven** (tested with `Apache Maven 3.10.0`)
+- **Gradle** (via the included Gradle Wrapper `./gradlew` / `.\gradlew.bat`)
 - **`yt-dlp`** (tested with `2026.10.26`): responsible for listing content, extracting metadata and performing downloads
 - **`ffmpeg` + `ffprobe`** (tested with `9.0.2`): required for merging audio/video streams (generating `.mkv`), embedding subtitles/thumbnails and `yt-dlp` post-processing
 
@@ -70,7 +83,7 @@ Since the application runs on the **JVM** and orchestrates command-line tools vi
 
 ## How to Run the Project (No Installer)
 
-The project currently has no packaged installer; it can be run directly via **Maven** or from an IDE (you may need to configure environment shortcuts).
+The project currently has no packaged installer; it can be run directly via **Gradle** or from an IDE (you may need to configure environment shortcuts).
 
 ### 1. Verify the tools in your environment
 
@@ -78,7 +91,6 @@ Open a terminal (PowerShell/CMD on Windows or bash/zsh on Linux) and confirm the
 
 ```bash
 java -version
-mvn -version
 yt-dlp --version
 ffmpeg -version
 ```
@@ -94,7 +106,7 @@ cd media-archiver-kotlin
 
 ### 3. Configure your channels (seed file)
 
-Until the GUI is available (see the [Roadmap](#roadmap--next-steps)), channels are registered through a seed file. At the repository root there is a template called `seed.example.json`:
+Channels can be added from either interface; for bulk registration there is also a seed file. At the repository root there is a template called `seed.example.json`:
 
 ```json
 {
@@ -135,21 +147,31 @@ Run the application with the `--seed` flag to load the channels from `seed.local
 **Windows (PowerShell):**
 
 ```powershell
-mvn compile exec:java "-Dexec.args=--seed"
+.\gradlew.bat run --args="--seed"
 ```
 
 **Linux / macOS (bash/zsh):**
 
 ```bash
-mvn compile exec:java -Dexec.args="--seed"
+./gradlew run --args="--seed"
 ```
 
 ### 5. Run the application
 
 After seeding, compile and run normally from the repository root:
 
+**Windows (PowerShell):**
+
+```powershell
+.\gradlew.bat run                          # graphical interface (default)
+.\gradlew.bat run --args="--cli"           # console interface
+```
+
+**Linux / macOS (bash/zsh):**
+
 ```bash
-mvn compile exec:java
+./gradlew run                              # graphical interface (default)
+./gradlew run --args="--cli"               # console interface
 ```
 
 > The seed step only needs to be repeated when you add new channels to `seed.local.json`. Duplicates are ignored automatically.
@@ -160,11 +182,11 @@ mvn compile exec:java
 
 - **Integration with external archiving APIs:** send/register media and metadata to services such as the **Internet Archive (`archive.org`)**, updating `archive_status` and `archive_url` in the history.
 - **Graphical user interface (GUI):** add a simple interface to make it easier to register and manage channels, view the download history and monitor executions.
-- **Support for more platforms:** add new extractors in `infrastructure/extractor/` without changing the `core`.
+- **Support for more platforms:** add new extractors in `infrastructure/extractor/`.
 - **Authentication / Cookies:** add support for a cookies file (`cookies.txt`) for channels or media that require authentication.
 
 ---
 
-## Academic Context
+## Project Context
 
-Project developed as an academic work, focused on software engineering, clean architecture, local persistence, integration with external processes on the JVM and digital media preservation.
+Personal project focused on software engineering, clean architecture, local persistence, integration with external processes on the JVM and digital media preservation.
